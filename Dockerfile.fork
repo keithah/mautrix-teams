@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+# Fork deployment image for keithah/mautrix-teams (Beeper self-hosted),
+# following the sh-twitter/sh-meta pattern: cgo for sqlite3, pure-Go olm
+# (goolm) so no libolm is needed, uid 1000, /data volume.
+
+FROM golang:1.26-alpine AS builder
+
+# cgo is required for the sqlite3 driver (mxmain).
+RUN apk add --no-cache build-base git
+
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY . ./
+
+ARG VERSION=dev
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=1 go build -tags goolm \
+        -ldflags "-s -w -X main.Tag=${VERSION} -X main.Commit=${VERSION} -X main.BuildTime=${VERSION}" \
+        -o /build/bin/mautrix-teams ./cmd/mautrix-teams
+
+FROM alpine:3.21 AS runtime
+
+# ffmpeg is used only by calls video transcoding (off by default).
+RUN apk add --no-cache ca-certificates tzdata sqlite-libs ffmpeg \
+    && adduser -D -u 1000 bridge
+
+COPY --from=builder /build/bin/mautrix-teams /usr/local/bin/mautrix-teams
+
+VOLUME /data
+WORKDIR /data
+USER bridge
+
+ENTRYPOINT ["/usr/local/bin/mautrix-teams"]
+CMD ["-c", "/data/config.yaml"]
