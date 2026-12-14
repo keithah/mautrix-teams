@@ -214,14 +214,33 @@ func (tc *TeamsConnector) currentNetworkIcon() id.ContentURIString {
 }
 
 // iconCacheFile pins the uploaded mxc URI so restarts don't re-upload the
-// avatar. CWD survives the systemd unit's PrivateTmp; UserCacheDir doesn't.
+// avatar. It prefers a writable data dir: CWD is only writable when the
+// service's WorkingDirectory is, and UserCacheDir can live outside a
+// PrivateTmp sandbox.
 func (tc *TeamsConnector) iconCacheFile() string {
 	sum := sha256.Sum256(teamsLogoPNG)
 	name := "mautrix-teams.icon." + hex.EncodeToString(sum[:6])
+	candidates := []string{}
+	if dataDir, err := os.UserHomeDir(); err == nil && dataDir != "" {
+		candidates = append(candidates, filepath.Join(dataDir, ".local", "share", "mautrix-teams"))
+	}
 	if cwd, err := os.Getwd(); err == nil && cwd != "" {
-		return filepath.Join(cwd, name)
+		candidates = append(candidates, cwd)
 	}
 	if dir, err := os.UserCacheDir(); err == nil && dir != "" {
+		candidates = append(candidates, dir)
+	}
+	for _, dir := range candidates {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			continue
+		}
+		probe, err := os.CreateTemp(dir, ".mautrix-teams-write-test-*")
+		if err != nil {
+			continue
+		}
+		probeName := probe.Name()
+		_ = probe.Close()
+		_ = os.Remove(probeName)
 		return filepath.Join(dir, name)
 	}
 	return filepath.Join(os.TempDir(), name)
@@ -258,15 +277,17 @@ func (tc *TeamsConnector) GetName() bridgev2.BridgeName {
 		icon = *v
 	}
 	return bridgev2.BridgeName{
-		DisplayName:      "Microsoft Teams",
-		NetworkURL:       "https://teams.microsoft.com",
-		NetworkIcon:      icon,
-		NetworkID:        "msteams",
-		BeeperBridgeType: "go.mau.fi/mautrix-teams",
-		DefaultPort:      29337,
+		DisplayName:          "Microsoft Teams",
+		NetworkURL:           "https://teams.microsoft.com",
+		NetworkIcon:          icon,
+		NetworkID:            "msteams",
+		BeeperBridgeType:     "go.mau.fi/mautrix-teams",
+		DefaultPort:          29337,
+		DefaultCommandPrefix: "!teams",
 	}
 }
 
 func (tc *TeamsConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 1, 1
+	// info bumped from 1 to 2 when DefaultCommandPrefix changed to !teams.
+	return 2, 1
 }

@@ -1,0 +1,13 @@
+[Unit]
+Description=Matrix-Microsoft Teams bridge (Beeper self-hosted)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/mautrix-teams -c %h/.local/share/mautrix-teams/config.yaml
+WorkingDirectory=%h/.local/share/mautrix-teams
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

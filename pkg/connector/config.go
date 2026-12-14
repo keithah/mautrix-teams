@@ -17,7 +17,6 @@
 package connector
 
 import (
-	_ "embed"
 	"strings"
 	"text/template"
 
@@ -26,10 +25,12 @@ import (
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-teams/pkg/msteams"
+	"go.mau.fi/mautrix-teams/pkg/teamsconfig"
 )
 
-//go:embed example-config.yaml
-var ExampleConfig string
+// ExampleConfig is the network config template, shared with pkg/bbctl via
+// pkg/teamsconfig so Beeper-generated configs carry the full key set.
+var ExampleConfig = teamsconfig.NetworkExampleConfig
 
 type Config struct {
 	DisplaynameTemplate string `yaml:"displayname_template"`
