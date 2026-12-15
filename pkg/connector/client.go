@@ -275,10 +275,12 @@ func (t *TeamsClient) persistTokens(ctx context.Context) {
 }
 
 func (t *TeamsClient) Disconnect() {
-	t.leaveLiveCalls(t.UserLogin.Log.WithContext(context.Background()))
+	// Close observer admission first: a start racing Disconnect must not
+	// register a new observer after leaveLiveCalls has drained them.
 	t.loopsLock.Lock()
 	t.disconnected = true
 	t.loopsLock.Unlock()
+	t.leaveLiveCalls(t.UserLogin.Log.WithContext(context.Background()))
 	t.stopLoops()
 	if t.Client != nil {
 		_ = t.Client.Close()

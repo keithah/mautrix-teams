@@ -103,6 +103,7 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 	for i := range chats {
 		live := chats[i].LiveMeeting
 		meeting := chats[i].Meeting
+		topic := chats[i].Topic
 		// The conversations list may omit liveState or the meeting
 		// property; for an allowlisted topic, read the full thread so a
 		// meeting that is already live still gets its observer.
@@ -117,6 +118,9 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 			} else if chat != nil {
 				live = chat.LiveMeeting
 				meeting = chat.Meeting
+				if chat.Topic != "" {
+					topic = chat.Topic
+				}
 			}
 		}
 		if live == nil {
@@ -136,7 +140,7 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 		}
 		// A roster observer joins the meeting as the user, so it runs
 		// only for topics on the observe_meeting_topics allowlist.
-		if meeting != nil && t.Main.Config.Calls.ShouldObserveMeeting(chats[i].Topic) {
+		if meeting != nil && t.Main.Config.Calls.ShouldObserveMeeting(topic) {
 			t.startMeetingObserver(ctx, chats[i].ID, *meeting)
 		}
 	}
@@ -307,6 +311,13 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 	if t.observers == nil {
 		t.observers = map[string]*meetingObserver{}
 	}
+	t.loopsLock.Lock()
+	disconnected := t.disconnected
+	t.loopsLock.Unlock()
+	if disconnected {
+		t.observersLock.Unlock()
+		return
+	}
 	if _, ok := t.observers[threadID]; ok {
 		t.observersLock.Unlock()
 		return
@@ -317,6 +328,9 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 	}
 	t.observersLock.Unlock()
 	t.observersLock.Lock()
+	if t.observers == nil {
+		t.observers = map[string]*meetingObserver{}
+	}
 	if _, ok := t.observers[threadID]; ok {
 		t.observersLock.Unlock()
 		return
@@ -332,7 +346,7 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 		return
 	}
 	t.loopsLock.Lock()
-	disconnected := t.disconnected
+	disconnected = t.disconnected
 	t.loopsLock.Unlock()
 	if disconnected || t.otherLoginObservesRoom(ctx, threadID, portal.MXID) {
 		t.stopMeetingObserverIf(threadID, obs)
