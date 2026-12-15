@@ -237,9 +237,24 @@ func (t *TeamsClient) observesMeeting(threadID string) bool {
 	return ok
 }
 
-func (t *TeamsClient) otherLoginObservesMeeting(threadID string) bool {
+// bridgedShown reports whether a media-bridged call is already showing its
+// roster in the room. An advertised Element Call with no bridged media
+// (bridged == nil) shows no roster, so it does not block an observer.
+func (t *TeamsClient) bridgedShown(roomID id.RoomID) bool {
+	t.liveCallsLock.Lock()
+	defer t.liveCallsLock.Unlock()
+	live := t.liveCalls[roomID]
+	return live != nil && live.bridged != nil
+}
+
+func (t *TeamsClient) otherLoginObservesRoom(ctx context.Context, threadID string, roomID id.RoomID) bool {
 	for _, login := range t.UserLogin.User.GetUserLogins() {
-		if other, ok := login.Client.(*TeamsClient); ok && other != t && other.observesMeeting(threadID) {
+		other, ok := login.Client.(*TeamsClient)
+		if !ok || other == t || !other.observesMeeting(threadID) {
+			continue
+		}
+		portal, err := t.Main.br.GetExistingPortalByKey(ctx, teamsid.MakePortalKey(threadID, other.UserLogin.ID, other.splitPortals()))
+		if err == nil && portal != nil && portal.MXID == roomID {
 			return true
 		}
 	}
@@ -278,9 +293,6 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 		return
 	}
 	t.observersLock.Unlock()
-	if t.otherLoginObservesMeeting(threadID) {
-		return
-	}
 	t.observersLock.Lock()
 	if _, ok := t.observers[threadID]; ok {
 		t.observersLock.Unlock()
@@ -292,7 +304,14 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 	t.observersLock.Unlock()
 
 	portal, err := t.Main.br.GetExistingPortalByKey(ctx, teamsid.MakePortalKey(threadID, t.UserLogin.ID, t.splitPortals()))
-	if err != nil || portal == nil || portal.MXID == "" || t.showsCall(portal.MXID) {
+	if err != nil || portal == nil || portal.MXID == "" || t.bridgedShown(portal.MXID) {
+		t.stopMeetingObserverIf(threadID, obs)
+		return
+	}
+	t.loopsLock.Lock()
+	disconnected := t.disconnected
+	t.loopsLock.Unlock()
+	if disconnected || t.otherLoginObservesRoom(ctx, threadID, portal.MXID) {
 		t.stopMeetingObserverIf(threadID, obs)
 		return
 	}
@@ -412,7 +431,7 @@ func (t *TeamsClient) postMeetingNotice(ctx context.Context, roomID id.RoomID, t
 // the roster it first sees as one list, then watches for changes.
 func (t *TeamsClient) observeRosterLoop(ctx context.Context, threadID string, roomID id.RoomID, call *msteams.Call) {
 	log := zerolog.Ctx(ctx).With().Str("thread", threadID).Logger()
-	if t.showsCall(roomID) {
+	if t.bridgedShown(roomID) {
 		// A bridged call in this room already shows the roster.
 		return
 	}
@@ -466,7 +485,7 @@ func (t *TeamsClient) observeRosterLoop(ctx context.Context, threadID string, ro
 		case <-call.RosterChanged():
 		case <-ticker.C:
 		}
-		if t.showsCall(roomID) {
+		if t.bridgedShown(roomID) {
 			return
 		}
 		curr := snapshot()
