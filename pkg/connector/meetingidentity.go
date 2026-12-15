@@ -44,8 +44,31 @@ type meetingStarter struct {
 const recentCallWindow = 10 * time.Minute
 
 func (t *TeamsClient) starterDisplayName(mri string) string {
+	if mri == t.UserMRI {
+		return t.displayName()
+	}
 	if name := t.Client.CachedDisplayName(mri); name != "" {
 		return name
+	}
+	return stripMRIPrefix(mri)
+}
+
+// displayNameFor resolves a display name for a notice, fetching the
+// person's profile on a cache miss instead of falling back to their raw
+// MRI (an object ID nobody recognizes).
+func (t *TeamsClient) displayNameFor(ctx context.Context, mri string) string {
+	if mri == t.UserMRI {
+		return t.displayName()
+	}
+	if name := t.Client.CachedDisplayName(mri); name != "" {
+		return name
+	}
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	user, err := t.Client.GetUser(fetchCtx, mri)
+	cancel()
+	if err == nil && user != nil && user.DisplayName != "" {
+		t.Client.CacheDisplayName(mri, user.DisplayName)
+		return user.DisplayName
 	}
 	return stripMRIPrefix(mri)
 }
@@ -108,7 +131,7 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 		}
 		if live.Initiator != "" {
 			t.cacheStarter(chats[i].ID, meetingStarter{
-				MRI: live.Initiator, Name: t.starterDisplayName(live.Initiator), Organizer: live.OrganizerID,
+				MRI: live.Initiator, Name: t.displayNameFor(ctx, live.Initiator), Organizer: live.OrganizerID,
 			})
 		}
 		// A roster observer joins the meeting as the user, so it runs
@@ -178,12 +201,12 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 	cached, cachedOK := t.cachedStarter(msg.ThreadID)
 	if live != nil && live.Initiator != "" {
 		cached = meetingStarter{
-			MRI: live.Initiator, Name: t.starterDisplayName(live.Initiator), Organizer: live.OrganizerID,
+			MRI: live.Initiator, Name: t.displayNameFor(ctx, live.Initiator), Organizer: live.OrganizerID,
 		}
 		cachedOK = true
 		t.cacheStarter(msg.ThreadID, cached)
 	}
-	name := starterFor(live, cached, cachedOK, msg.From, t.starterDisplayName)
+	name := starterFor(live, cached, cachedOK, msg.From, func(mri string) string { return t.displayNameFor(ctx, mri) })
 	if ended && !cachedOK && live == nil {
 		// A second end notice for a call whose starter was already
 		// cleared: the sender is whoever hung up last, not the starter.

@@ -15,8 +15,11 @@
 package connector
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"maunium.net/go/mautrix/bridgev2"
 
 	"go.mau.fi/mautrix-teams/pkg/msteams"
 )
@@ -75,6 +78,20 @@ func TestShouldObserveMeetingTopics(t *testing.T) {
 	}
 	if (CallsConfig{}).ShouldObserveMeeting("lg radio+ sync") {
 		t.Error("empty allowlist matched")
+	}
+}
+
+func TestOwnDisplayNameSkipsCacheAndFetch(t *testing.T) {
+	tc := &TeamsClient{
+		UserMRI:   "8:orgid:self",
+		UserLogin: &bridgev2.UserLogin{Metadata: &UserLoginMetadata{DisplayName: "Keith Herrington"}},
+	}
+	// Client is nil: the self branch must resolve without touching it.
+	if got := tc.displayNameFor(context.Background(), "8:orgid:self"); got != "Keith Herrington" {
+		t.Errorf("own display name = %q", got)
+	}
+	if got := tc.starterDisplayName("8:orgid:self"); got != "Keith Herrington" {
+		t.Errorf("own starter name = %q", got)
 	}
 }
 
