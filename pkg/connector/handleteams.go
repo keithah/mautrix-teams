@@ -487,7 +487,7 @@ func formatCallNotice(msg *msteams.Message, starter string) (string, string) {
 	join := callJoinURL(msg.Content)
 	if join != "" {
 		return fmt.Sprintf("📞 %s - join: %s", verb, join),
-			fmt.Sprintf(`📞 %s - <a href=%q>Join in Teams</a>`, verb, join)
+			fmt.Sprintf(`📞 %s - <a href=%q>Join in Teams</a>`, html.EscapeString(verb), join)
 	}
 	return "📞 " + verb, ""
 }

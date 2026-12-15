@@ -65,8 +65,11 @@ type TeamsClient struct {
 	meetingInitLock   sync.Mutex
 	meetingInitiators map[string]meetingStarter
 	// Roster observers of live meetings, by thread; guarded by observersLock.
+	// observersFail remembers when an observer last failed to start per
+	// thread, so chat syncs do not retry it on every pass.
 	observersLock sync.Mutex
 	observers     map[string]*meetingObserver
+	observersFail map[string]time.Time
 	// The IDs of calls Teams is transcribing, whose transcripts go to their
 	// rooms once they end.
 	transcribed sync.Map

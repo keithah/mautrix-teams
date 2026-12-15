@@ -80,6 +80,13 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 	for i := range chats {
 		live := chats[i].LiveMeeting
 		if live == nil || live.Initiator == "" {
+			if chats[i].Meeting != nil {
+				// A meeting chat a sync no longer reports live has ended
+				// (or never started): its observer and cached starter
+				// have nothing left to describe.
+				t.dropStarter(chats[i].ID)
+				t.stopMeetingObserver(chats[i].ID)
+			}
 			continue
 		}
 		t.cacheStarter(chats[i].ID, meetingStarter{
@@ -95,7 +102,7 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 // initiator wins; the cached starter covers the end notice, after the live
 // state is gone; the system message's sender is the last resort. nameOf
 // resolves an MRI to a display name.
-func starterFor(live *msteams.LiveMeeting, cached meetingStarter, cachedOK bool, fromMRI string, ended bool, nameOf func(string) string) string {
+func starterFor(live *msteams.LiveMeeting, cached meetingStarter, cachedOK bool, fromMRI string, nameOf func(string) string) string {
 	if live != nil && live.Initiator != "" {
 		return nameOf(live.Initiator)
 	}
@@ -126,6 +133,11 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 	if msg.CallLog != nil || !isCallMessageType(msg.MessageType) {
 		return ""
 	}
+	if time.Since(msg.Created) >= recentCallWindow {
+		// Backfilled history: today's live state and cached starter say
+		// nothing about a call from back then.
+		return ""
+	}
 	ended := callMessageEnded(msg)
 	var live *msteams.LiveMeeting
 	var meeting *msteams.MeetingRef
@@ -148,7 +160,7 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 		cachedOK = true
 		t.cacheStarter(msg.ThreadID, cached)
 	}
-	name := starterFor(live, cached, cachedOK, msg.From, ended, t.starterDisplayName)
+	name := starterFor(live, cached, cachedOK, msg.From, t.starterDisplayName)
 	zerolog.Ctx(ctx).Info().
 		Str("thread", msg.ThreadID).Str("message_type", msg.MessageType).Bool("ended", ended).
 		Str("from", msg.From).Str("initiator", cached.MRI).Str("organizer", cached.Organizer).
@@ -191,6 +203,35 @@ type meetingObserver struct {
 // observer joins the meeting's conversation with no media, so the user
 // appears in its participant list for as long as it runs. One observer per
 // thread; a bridged call already shows its roster, so it wins.
+// observeRetryAfter backs off retried observer starts for a thread whose
+// last start failed, so a chat sync per pass does not hammer Teams.
+const observeRetryAfter = 10 * time.Minute
+
+func (t *TeamsClient) observesMeeting(threadID string) bool {
+	t.observersLock.Lock()
+	defer t.observersLock.Unlock()
+	_, ok := t.observers[threadID]
+	return ok
+}
+
+func (t *TeamsClient) otherLoginObservesMeeting(threadID string) bool {
+	for _, login := range t.UserLogin.User.GetUserLogins() {
+		if other, ok := login.Client.(*TeamsClient); ok && other != t && other.observesMeeting(threadID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *TeamsClient) recordObserveFailure(threadID string) {
+	t.observersLock.Lock()
+	defer t.observersLock.Unlock()
+	if t.observersFail == nil {
+		t.observersFail = map[string]time.Time{}
+	}
+	t.observersFail[threadID] = time.Now()
+}
+
 func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string, meeting msteams.MeetingRef) {
 	if !strings.HasSuffix(threadID, "@thread.v2") {
 		return
@@ -203,6 +244,19 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 		t.observersLock.Unlock()
 		return
 	}
+	if failedAt, ok := t.observersFail[threadID]; ok && time.Since(failedAt) < observeRetryAfter {
+		t.observersLock.Unlock()
+		return
+	}
+	t.observersLock.Unlock()
+	if t.otherLoginObservesMeeting(threadID) {
+		return
+	}
+	t.observersLock.Lock()
+	if _, ok := t.observers[threadID]; ok {
+		t.observersLock.Unlock()
+		return
+	}
 	obsCtx, cancel := context.WithCancel(context.Background())
 	obs := &meetingObserver{cancel: cancel}
 	t.observers[threadID] = obs
@@ -210,7 +264,8 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 
 	portal, err := t.Main.br.GetExistingPortalByKey(ctx, teamsid.MakePortalKey(threadID, t.UserLogin.ID, t.splitPortals()))
 	if err != nil || portal == nil || portal.MXID == "" || t.showsCall(portal.MXID) {
-		t.stopMeetingObserver(threadID)
+		t.recordObserveFailure(threadID)
+		t.stopMeetingObserverIf(threadID, obs)
 		return
 	}
 	roomID := portal.MXID
@@ -218,31 +273,75 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 		call, err := t.Client.ObserveMeeting(obsCtx, threadID, meeting, t.displayName())
 		if err != nil {
 			zerolog.Ctx(obsCtx).Warn().Err(err).Str("thread", threadID).Msg("Failed to observe a live meeting's roster")
-			t.stopMeetingObserver(threadID)
+			t.recordObserveFailure(threadID)
+			t.stopMeetingObserverIf(threadID, obs)
 			return
 		}
 		t.observersLock.Lock()
 		obs.call = call
+		delete(t.observersFail, threadID)
 		t.observersLock.Unlock()
 		t.observeRosterLoop(obsCtx, threadID, roomID, call)
-		t.stopMeetingObserver(threadID)
+		t.stopMeetingObserverIf(threadID, obs)
 	}()
 }
 
-func (t *TeamsClient) stopMeetingObserver(threadID string) {
+// stopMeetingObserverIf stops the observer only if it is still the one
+// registered for the thread, so a finishing goroutine cannot take down a
+// newer observer a later start put in its place.
+func (t *TeamsClient) stopMeetingObserverIf(threadID string, want *meetingObserver) {
 	t.observersLock.Lock()
 	obs, ok := t.observers[threadID]
-	if ok {
+	var call *msteams.Call
+	if ok && obs == want {
 		delete(t.observers, threadID)
+		call = obs.call
+	} else {
+		ok = false
 	}
 	t.observersLock.Unlock()
 	if !ok {
 		return
 	}
 	obs.cancel()
-	if obs.call != nil {
+	if call != nil {
 		go func() {
-			_ = obs.call.Hangup(context.Background())
+			_ = call.Hangup(context.Background())
+		}()
+	}
+}
+
+func (t *TeamsClient) stopAllMeetingObservers() {
+	t.observersLock.Lock()
+	observers := t.observers
+	t.observers = nil
+	t.observersLock.Unlock()
+	for _, obs := range observers {
+		obs.cancel()
+		if obs.call != nil {
+			go func(call *msteams.Call) {
+				_ = call.Hangup(context.Background())
+			}(obs.call)
+		}
+	}
+}
+
+func (t *TeamsClient) stopMeetingObserver(threadID string) {
+	t.observersLock.Lock()
+	obs, ok := t.observers[threadID]
+	var call *msteams.Call
+	if ok {
+		delete(t.observers, threadID)
+		call = obs.call
+	}
+	t.observersLock.Unlock()
+	if !ok {
+		return
+	}
+	obs.cancel()
+	if call != nil {
+		go func() {
+			_ = call.Hangup(context.Background())
 		}()
 	}
 }
@@ -265,12 +364,18 @@ func (t *TeamsClient) postMeetingNotice(ctx context.Context, roomID id.RoomID, t
 // the roster it first sees as one list, then watches for changes.
 func (t *TeamsClient) observeRosterLoop(ctx context.Context, threadID string, roomID id.RoomID, call *msteams.Call) {
 	log := zerolog.Ctx(ctx).With().Str("thread", threadID).Logger()
+	if t.showsCall(roomID) {
+		// A bridged call in this room already shows the roster.
+		return
+	}
 	eligible := func(p msteams.Participant) bool {
 		return p.MRI != t.UserMRI && !strings.HasPrefix(p.MRI, "28:")
 	}
 	snapshot := func() map[string]msteams.Participant {
 		out := map[string]msteams.Participant{}
-		for _, p := range call.Roster() {
+		// Lobby waiters have no call endpoint yet, but they have joined
+		// the meeting as far as anyone watching is concerned.
+		for _, p := range append(call.Roster(), call.Lobby()...) {
 			if eligible(p) {
 				out[p.MRI] = p
 			}
@@ -305,6 +410,9 @@ func (t *TeamsClient) observeRosterLoop(ctx context.Context, threadID string, ro
 			return
 		case <-call.RosterChanged():
 		case <-ticker.C:
+		}
+		if t.showsCall(roomID) {
+			return
 		}
 		curr := snapshot()
 		joined, left := rosterDiff(prev, curr)

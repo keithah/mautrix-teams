@@ -42,13 +42,13 @@ func TestStarterForPrefersInitiatorOverOrganizerAndSender(t *testing.T) {
 	nameOf := func(mri string) string { return "name:" + mri }
 	live := &msteams.LiveMeeting{Initiator: "8:orgid:starter", OrganizerID: "8:orgid:organizer"}
 	cached := meetingStarter{MRI: "8:orgid:starter", Name: "Cached Starter"}
-	if got := starterFor(live, cached, true, "8:orgid:sender", false, nameOf); got != "name:8:orgid:starter" {
+	if got := starterFor(live, cached, true, "8:orgid:sender", nameOf); got != "name:8:orgid:starter" {
 		t.Errorf("live initiator = %q", got)
 	}
-	if got := starterFor(nil, cached, true, "8:orgid:sender", true, nameOf); got != "Cached Starter" {
+	if got := starterFor(nil, cached, true, "8:orgid:sender", nameOf); got != "Cached Starter" {
 		t.Errorf("cached starter on end = %q", got)
 	}
-	if got := starterFor(nil, meetingStarter{}, false, "8:orgid:sender", false, nameOf); got != "name:8:orgid:sender" {
+	if got := starterFor(nil, meetingStarter{}, false, "8:orgid:sender", nameOf); got != "name:8:orgid:sender" {
 		t.Errorf("sender fallback = %q", got)
 	}
 }
