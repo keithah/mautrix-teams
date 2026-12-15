@@ -107,6 +107,7 @@ func (tc *TeamsConnector) turnServer(ctx context.Context) *teamsmedia.TURNServer
 // syncLiveMeetings reconciles the calls shown in existing portals with the
 // live state Teams reports on their threads.
 func (t *TeamsClient) syncLiveMeetings(ctx context.Context, chats []msteams.Chat) {
+	t.cacheLiveMeetings(ctx, chats)
 	if !t.Main.Config.Calls.ElementCall {
 		return
 	}

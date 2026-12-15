@@ -316,6 +316,22 @@ func (c *Client) JoinMeeting(ctx context.Context, threadID string, meeting Meeti
 	})
 }
 
+// ObserveMeeting creates the meeting's conversation with no media, the way
+// JoinMeeting's first step does: the answer carries the roster snapshot and
+// roster updates keep arriving on the call's signaling channel, so the
+// caller can watch who is in the meeting without sending or receiving media.
+// The endpoint does appear in the meeting's participant list.
+func (c *Client) ObserveMeeting(ctx context.Context, threadID string, meeting MeetingRef, displayName string) (*Call, error) {
+	call, _, err := c.startCall(ctx, threadID, func(call *Call) (string, error) {
+		call.from, call.meeting = call.participantFrom(displayName), &meeting
+		if _, err := call.createConversation(ctx, call.meetingBody(meeting, "")); err != nil {
+			return "", err
+		}
+		return "", nil
+	})
+	return call, err
+}
+
 // MeetingCode names a meeting by the code and passcode of its invitation, or
 // by its join link, which carries both.
 type MeetingCode struct {

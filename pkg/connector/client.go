@@ -60,6 +60,13 @@ type TeamsClient struct {
 
 	liveCallsLock sync.Mutex
 	liveCalls     map[id.RoomID]*liveCall
+	// Who started the meeting live in each thread, for call notices; guarded
+	// by meetingInitLock and cleared when the meeting ends.
+	meetingInitLock   sync.Mutex
+	meetingInitiators map[string]meetingStarter
+	// Roster observers of live meetings, by thread; guarded by observersLock.
+	observersLock sync.Mutex
+	observers     map[string]*meetingObserver
 	// The IDs of calls Teams is transcribing, whose transcripts go to their
 	// rooms once they end.
 	transcribed sync.Map
