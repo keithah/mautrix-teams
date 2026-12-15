@@ -15,6 +15,7 @@
 package connector
 
 import (
+	"strings"
 	"testing"
 
 	"go.mau.fi/mautrix-teams/pkg/msteams"
@@ -35,6 +36,14 @@ func TestFormatCallNoticeNamesStarter(t *testing.T) {
 	endedEvent := &msteams.Message{MessageType: "Event/Call", Content: "<ended/>"}
 	if plain, _ := formatCallNotice(endedEvent, "Alice Example"); plain != "📞 Call ended (started by Alice Example)" {
 		t.Errorf("ended Event/Call notice = %q", plain)
+	}
+	withLink := &msteams.Message{MessageType: "ThreadActivity/CallStarted", Content: "https://teams.microsoft.com/l/meet/abc"}
+	plain, htmlBody := formatCallNotice(withLink, "A<B Example")
+	if plain != "📞 Call started by A<B Example - join: https://teams.microsoft.com/l/meet/abc" {
+		t.Errorf("join-link notice = %q", plain)
+	}
+	if want := "Call started by A&lt;B Example"; !strings.Contains(htmlBody, want) {
+		t.Errorf("join-link HTML = %q, want it to contain %q", htmlBody, want)
 	}
 }
 

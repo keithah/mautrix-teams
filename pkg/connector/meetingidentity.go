@@ -97,7 +97,7 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 			}
 		}
 		if live == nil {
-			if chats[i].Meeting != nil && !fetchFailed {
+			if meeting != nil && !fetchFailed {
 				// A meeting chat a sync no longer reports live has ended
 				// (or never started): its observer and cached starter
 				// have nothing left to describe.
@@ -226,11 +226,6 @@ type meetingObserver struct {
 	call   *msteams.Call
 }
 
-// startMeetingObserver watches the roster of a live meeting the bridge is
-// not bridged into, posting who is in it to the meeting chat's room. The
-// observer joins the meeting's conversation with no media, so the user
-// appears in its participant list for as long as it runs. One observer per
-// thread; a bridged call already shows its roster, so it wins.
 // observeRetryAfter backs off retried observer starts for a thread whose
 // last start failed, so a chat sync per pass does not hammer Teams.
 const observeRetryAfter = 10 * time.Minute
@@ -260,6 +255,12 @@ func (t *TeamsClient) recordObserveFailure(threadID string) {
 	t.observersFail[threadID] = time.Now()
 }
 
+// startMeetingObserver watches the roster of a live meeting the bridge is
+// not bridged into, posting who is in it to the meeting chat's room. The
+// observer joins the meeting's conversation with no media, so the user
+// appears in its participant list for as long as it runs; callers start it
+// only for topics on the observe_meeting_topics allowlist. One observer
+// per thread; a bridged call already shows its roster, so it wins.
 func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string, meeting msteams.MeetingRef) {
 	if !strings.HasSuffix(threadID, "@thread.v2") {
 		return
@@ -312,6 +313,11 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 		delete(t.observersFail, threadID)
 		t.observersLock.Unlock()
 		if obsCtx.Err() != nil {
+			// Stopped while the join was in flight: the slot is already
+			// gone, so hang up directly instead of via stopIf.
+			go func() {
+				_ = call.Hangup(context.Background())
+			}()
 			t.stopMeetingObserverIf(threadID, obs)
 			return
 		}
