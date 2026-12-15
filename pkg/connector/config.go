@@ -135,7 +135,7 @@ func (c CallsConfig) ShouldObserveMeeting(topic string) bool {
 		if allowed == "" {
 			continue
 		}
-		if strings.EqualFold(allowed, topic) || strings.Contains(strings.ToLower(topic), strings.ToLower(allowed)) {
+		if strings.EqualFold(allowed, strings.TrimSpace(topic)) {
 			return true
 		}
 	}

@@ -92,9 +92,10 @@ calls:
     # Show Teams meetings that are running as Element Calls in their rooms.
     # Needs MatrixRTC (a LiveKit focus in the homeserver's .well-known).
     element_call: false
-    # Comma-separated meeting topics whose rosters a media-less observer leg
-    # watches and reports (first few joiners) to the meeting room. The
-    # bridge appears in those meetings' participant lists while observing.
+    # Comma-separated meeting topics (exact match, case-insensitive) whose
+    # rosters a media-less observer leg watches and reports (first few
+    # joiners) to the meeting room. The bridge joins those meetings as the
+    # user, so it appears in their participant lists while observing.
     # Empty observes nothing.
     observe_meeting_topics: ""
     # Also carry camera video and screen sharing between Teams meetings and

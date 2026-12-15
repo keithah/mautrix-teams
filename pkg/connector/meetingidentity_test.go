@@ -61,6 +61,9 @@ func TestShouldObserveMeetingTopics(t *testing.T) {
 	if cfg.ShouldObserveMeeting("standup") {
 		t.Error("unlisted topic matched")
 	}
+	if cfg.ShouldObserveMeeting("lg radio+ sync engineers") {
+		t.Error("substring of a lookalike topic matched")
+	}
 	if (CallsConfig{}).ShouldObserveMeeting("lg radio+ sync") {
 		t.Error("empty allowlist matched")
 	}
