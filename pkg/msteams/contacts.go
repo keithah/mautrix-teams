@@ -1002,6 +1002,7 @@ func parseLiveMeeting(raw string) *LiveMeeting {
 		OrganizerID:     state.MeetingInfo.OrganizerID,
 		TenantID:        state.MeetingInfo.TenantID,
 		MeetingCode:     state.MeetingData.MeetingCode,
+		RawState:        raw,
 	}
 	if state.Expiration != 0 && time.Now().After(live.Expires) {
 		return nil

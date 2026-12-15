@@ -64,6 +64,8 @@ type TeamsClient struct {
 	// by meetingInitLock and cleared when the meeting ends.
 	meetingInitLock   sync.Mutex
 	meetingInitiators map[string]meetingStarter
+	// Passive live-state pollers, by thread; guarded by meetingInitLock.
+	meetingPolls map[string]context.CancelFunc
 	// The IDs of calls Teams is transcribing, whose transcripts go to their
 	// rooms once they end.
 	transcribed sync.Map

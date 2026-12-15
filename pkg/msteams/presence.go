@@ -129,6 +129,12 @@ func (c *Client) presenceRequest(ctx context.Context, method, path string, body 
 }
 
 func (c *Client) handlePresencePush(body []byte) {
+	for _, act := range []string{`"InAMeeting"`, `"InAConferenceCall"`, `"InACall"`, `"Presenting"`} {
+		if bytes.Contains(body, []byte(act)) {
+			c.log.Debug().Bytes("raw", body).Msg("Trouter: presence push with in-call activity")
+			break
+		}
+	}
 	var push struct {
 		Presence []struct {
 			MRI      string `json:"mri"`

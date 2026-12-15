@@ -111,6 +111,85 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 				MRI: live.Initiator, Name: t.displayNameFor(ctx, live.Initiator), Organizer: live.OrganizerID,
 			})
 		}
+		if live.RawState != "" {
+			zerolog.Ctx(ctx).Debug().Str("thread", chats[i].ID).Str("initiator", live.Initiator).
+				Str("organizer", live.OrganizerID).Str("live_state_raw", live.RawState).
+				Msg("Live meeting state at sync")
+		}
+	}
+}
+
+// livePollDuration and livePollInterval bound the passive polling of a
+// started meeting's thread state: the join window in the Teams client
+// shows who has joined before joining, so the thread state it reads may
+// change as people arrive. Polling is a plain GET on the conversation —
+// it creates no call conversation and the user does not appear in the
+// meeting. Every distinct raw state is logged, so one live capture shows
+// whether the blob carries join information at all.
+const (
+	livePollDuration = 10 * time.Minute
+	livePollInterval = 30 * time.Second
+)
+
+func (t *TeamsClient) startLiveStatePoller(ctx context.Context, threadID string, initialRaw string) {
+	t.meetingInitLock.Lock()
+	if t.meetingPolls == nil {
+		t.meetingPolls = map[string]context.CancelFunc{}
+	}
+	if _, ok := t.meetingPolls[threadID]; ok {
+		t.meetingInitLock.Unlock()
+		return
+	}
+	pollCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), livePollDuration)
+	t.meetingPolls[threadID] = cancel
+	t.meetingInitLock.Unlock()
+	go func() {
+		defer func() {
+			cancel()
+			t.meetingInitLock.Lock()
+			delete(t.meetingPolls, threadID)
+			t.meetingInitLock.Unlock()
+		}()
+		log := zerolog.Ctx(ctx).With().Str("thread", threadID).Logger()
+		log.Info().Msg("Polling live meeting state passively (GET only, no join)")
+		prev := initialRaw
+		ticker := time.NewTicker(livePollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pollCtx.Done():
+				log.Debug().Msg("Live meeting state polling finished")
+				return
+			case <-ticker.C:
+			}
+			fetchCtx, fetchCancel := context.WithTimeout(pollCtx, 15*time.Second)
+			chat, err := t.Client.GetChat(fetchCtx, threadID)
+			fetchCancel()
+			if err != nil {
+				log.Debug().Err(err).Msg("Live meeting state poll failed")
+				continue
+			}
+			if chat == nil || chat.LiveMeeting == nil {
+				log.Info().Msg("Meeting no longer live while polling its state")
+				return
+			}
+			raw := chat.LiveMeeting.RawState
+			if raw != prev {
+				log.Info().Str("prev_raw", prev).Str("raw", raw).Msg("Live meeting state changed while polling")
+				prev = raw
+			} else {
+				log.Debug().Str("raw", raw).Msg("Live meeting state polled, unchanged")
+			}
+		}
+	}()
+}
+
+func (t *TeamsClient) stopLiveStatePoller(threadID string) {
+	t.meetingInitLock.Lock()
+	cancel := t.meetingPolls[threadID]
+	t.meetingInitLock.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -186,6 +265,9 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 		Str("starter_name", name).Msg("Call message identity")
 	if ended {
 		t.dropStarter(msg.ThreadID)
+		t.stopLiveStatePoller(msg.ThreadID)
+	} else if live != nil {
+		t.startLiveStatePoller(ctx, msg.ThreadID, live.RawState)
 	}
 	return name
 }
