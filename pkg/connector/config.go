@@ -120,6 +120,26 @@ type CallsConfig struct {
 	ElementCall        bool   `yaml:"element_call"`
 	Video              bool   `yaml:"video"`
 	MirrorCamera       bool   `yaml:"mirror_camera"`
+	// ObserveMeetingTopics is a comma-separated list of meeting topics
+	// whose rosters the bridge watches with a media-less observer leg.
+	// Empty (the default) observes nothing: the bridge never joins a
+	// meeting just to watch it unless a topic is listed here.
+	ObserveMeetingTopics string `yaml:"observe_meeting_topics"`
+}
+
+// ShouldObserveMeeting reports whether a meeting with this topic is on the
+// passive roster-observer allowlist.
+func (c CallsConfig) ShouldObserveMeeting(topic string) bool {
+	for _, allowed := range strings.Split(c.ObserveMeetingTopics, ",") {
+		allowed = strings.TrimSpace(allowed)
+		if allowed == "" {
+			continue
+		}
+		if strings.EqualFold(allowed, topic) || strings.Contains(strings.ToLower(topic), strings.ToLower(allowed)) {
+			return true
+		}
+	}
+	return false
 }
 
 // PostTranscripts reports whether the transcript of a meeting Teams
@@ -240,6 +260,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "calls", "element_call")
 	helper.Copy(up.Bool, "calls", "video")
 	helper.Copy(up.Bool, "calls", "mirror_camera")
+	helper.Copy(up.Str, "calls", "observe_meeting_topics")
 	for _, key := range []string{"invite", "kick", "rename", "pins"} {
 		helper.Copy(up.Bool, "matrix_to_teams", key)
 	}

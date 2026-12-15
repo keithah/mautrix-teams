@@ -92,9 +92,11 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 		t.cacheStarter(chats[i].ID, meetingStarter{
 			MRI: live.Initiator, Name: t.starterDisplayName(live.Initiator), Organizer: live.OrganizerID,
 		})
-		// No roster observer here: joining every live meeting as the user
-		// is not acceptable by default. Observers start only on an
-		// explicit opt-in (see startMeetingObserver, currently unwired).
+		// A roster observer joins the meeting as the user, so it runs
+		// only for topics on the observe_meeting_topics allowlist.
+		if chats[i].Meeting != nil && t.Main.Config.Calls.ShouldObserveMeeting(chats[i].Topic) {
+			t.startMeetingObserver(ctx, chats[i].ID, *chats[i].Meeting)
+		}
 	}
 }
 
@@ -140,6 +142,8 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 	}
 	ended := callMessageEnded(msg)
 	var live *msteams.LiveMeeting
+	var meeting *msteams.MeetingRef
+	var topic string
 	if !ended && time.Since(msg.Created) < recentCallWindow && strings.HasSuffix(msg.ThreadID, "@thread.v2") {
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		chat, err := t.Client.GetChat(fetchCtx, msg.ThreadID)
@@ -148,6 +152,8 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 			zerolog.Ctx(ctx).Warn().Err(err).Str("thread", msg.ThreadID).Msg("Failed to read starter of a started call")
 		} else if chat != nil {
 			live = chat.LiveMeeting
+			meeting = chat.Meeting
+			topic = chat.Topic
 		}
 	}
 	cached, cachedOK := t.cachedStarter(msg.ThreadID)
@@ -166,6 +172,8 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 	if ended {
 		t.dropStarter(msg.ThreadID)
 		t.stopMeetingObserver(msg.ThreadID)
+	} else if live != nil && meeting != nil && t.Main.Config.Calls.ShouldObserveMeeting(topic) {
+		t.startMeetingObserver(ctx, msg.ThreadID, *meeting)
 	}
 	return name
 }

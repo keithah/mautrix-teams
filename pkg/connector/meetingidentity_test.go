@@ -53,6 +53,19 @@ func TestStarterForPrefersInitiatorOverOrganizerAndSender(t *testing.T) {
 	}
 }
 
+func TestShouldObserveMeetingTopics(t *testing.T) {
+	cfg := CallsConfig{ObserveMeetingTopics: "lg radio+ sync, other"}
+	if !cfg.ShouldObserveMeeting("LG Radio+ Sync") {
+		t.Error("allowlisted topic did not match")
+	}
+	if cfg.ShouldObserveMeeting("standup") {
+		t.Error("unlisted topic matched")
+	}
+	if (CallsConfig{}).ShouldObserveMeeting("lg radio+ sync") {
+		t.Error("empty allowlist matched")
+	}
+}
+
 func TestRosterDiff(t *testing.T) {
 	prev := map[string]msteams.Participant{
 		"a": {MRI: "a"}, "b": {MRI: "b"},
