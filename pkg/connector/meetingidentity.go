@@ -79,6 +79,21 @@ func (t *TeamsClient) dropStarter(threadID string) {
 func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Chat) {
 	for i := range chats {
 		live := chats[i].LiveMeeting
+		meeting := chats[i].Meeting
+		// The conversations list may omit liveState or the meeting
+		// property; for an allowlisted topic, read the full thread so a
+		// meeting that is already live still gets its observer.
+		if t.Main.Config.Calls.ShouldObserveMeeting(chats[i].Topic) && (live == nil || meeting == nil) {
+			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			chat, err := t.Client.GetChat(fetchCtx, chats[i].ID)
+			cancel()
+			if err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).Str("thread", chats[i].ID).Msg("Failed to read an allowlisted meeting's live state")
+			} else if chat != nil {
+				live = chat.LiveMeeting
+				meeting = chat.Meeting
+			}
+		}
 		if live == nil || live.Initiator == "" {
 			if chats[i].Meeting != nil {
 				// A meeting chat a sync no longer reports live has ended
@@ -94,8 +109,8 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 		})
 		// A roster observer joins the meeting as the user, so it runs
 		// only for topics on the observe_meeting_topics allowlist.
-		if chats[i].Meeting != nil && t.Main.Config.Calls.ShouldObserveMeeting(chats[i].Topic) {
-			t.startMeetingObserver(ctx, chats[i].ID, *chats[i].Meeting)
+		if meeting != nil && t.Main.Config.Calls.ShouldObserveMeeting(chats[i].Topic) {
+			t.startMeetingObserver(ctx, chats[i].ID, *meeting)
 		}
 	}
 }
@@ -285,6 +300,7 @@ func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string,
 		obs.call = call
 		delete(t.observersFail, threadID)
 		t.observersLock.Unlock()
+		zerolog.Ctx(obsCtx).Info().Str("thread", threadID).Msg("Observing a live meeting's roster")
 		t.observeRosterLoop(obsCtx, threadID, roomID, call)
 		t.stopMeetingObserverIf(threadID, obs)
 	}()
