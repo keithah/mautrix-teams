@@ -66,22 +66,6 @@ func TestStarterForPrefersInitiatorOverOrganizerAndSender(t *testing.T) {
 	}
 }
 
-func TestShouldObserveMeetingTopics(t *testing.T) {
-	cfg := CallsConfig{ObserveMeetingTopics: "lg radio+ sync, other"}
-	if !cfg.ShouldObserveMeeting("LG Radio+ Sync") {
-		t.Error("allowlisted topic did not match")
-	}
-	if cfg.ShouldObserveMeeting("standup") {
-		t.Error("unlisted topic matched")
-	}
-	if cfg.ShouldObserveMeeting("lg radio+ sync engineers") {
-		t.Error("substring of a lookalike topic matched")
-	}
-	if (CallsConfig{}).ShouldObserveMeeting("lg radio+ sync") {
-		t.Error("empty allowlist matched")
-	}
-}
-
 func TestOwnDisplayNameSkipsCacheAndFetch(t *testing.T) {
 	tc := &TeamsClient{
 		UserMRI:   "8:orgid:self",
@@ -93,21 +77,5 @@ func TestOwnDisplayNameSkipsCacheAndFetch(t *testing.T) {
 	}
 	if got := tc.starterDisplayName("8:orgid:self"); got != "Keith Herrington" {
 		t.Errorf("own starter name = %q", got)
-	}
-}
-
-func TestRosterDiff(t *testing.T) {
-	prev := map[string]msteams.Participant{
-		"a": {MRI: "a"}, "b": {MRI: "b"},
-	}
-	curr := map[string]msteams.Participant{
-		"b": {MRI: "b"}, "c": {MRI: "c"},
-	}
-	joined, left := rosterDiff(prev, curr)
-	if len(joined) != 1 || joined[0].MRI != "c" {
-		t.Errorf("joined = %+v", joined)
-	}
-	if len(left) != 1 || left[0].MRI != "a" {
-		t.Errorf("left = %+v", left)
 	}
 }

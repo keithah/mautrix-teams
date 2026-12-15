@@ -369,7 +369,6 @@ func (t *TeamsClient) callParticipants(threadID string) []string {
 }
 
 func (t *TeamsClient) leaveLiveCalls(ctx context.Context) {
-	t.stopAllMeetingObservers()
 	t.liveCallsLock.Lock()
 	defer t.liveCallsLock.Unlock()
 	for roomID, call := range t.liveCalls {

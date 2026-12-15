@@ -92,12 +92,6 @@ calls:
     # Show Teams meetings that are running as Element Calls in their rooms.
     # Needs MatrixRTC (a LiveKit focus in the homeserver's .well-known).
     element_call: false
-    # Comma-separated meeting topics (exact match, case-insensitive) whose
-    # rosters a media-less observer leg watches and reports (first few
-    # joiners) to the meeting room. The bridge joins those meetings as the
-    # user, so it appears in their participant lists while observing.
-    # Empty observes nothing. Topics containing commas cannot be listed.
-    observe_meeting_topics: ""
     # Also carry camera video and screen sharing between Teams meetings and
     # Element Call. Video Element Call sends as VP8 or VP9 is re-encoded to
     # H.264 with ffmpeg (with libx264), which costs CPU per stream.
