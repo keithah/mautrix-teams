@@ -79,3 +79,32 @@ func TestOwnDisplayNameSkipsCacheAndFetch(t *testing.T) {
 		t.Errorf("own starter name = %q", got)
 	}
 }
+
+func TestObserverLabelMarksOrganizer(t *testing.T) {
+	tc := &TeamsClient{}
+	p := msteams.Participant{MRI: "8:orgid:org", DisplayName: "Sam"}
+	if got := tc.observerLabel(p, "8:orgid:org"); got != "Sam (organizer)" {
+		t.Errorf("organizer label = %q", got)
+	}
+	if got := tc.observerLabel(p, "8:orgid:other"); got != "Sam" {
+		t.Errorf("participant label = %q", got)
+	}
+}
+
+func TestRosterDiffReportsJoinsAndLeaves(t *testing.T) {
+	prev := map[string]msteams.Participant{
+		"8:orgid:a": {MRI: "8:orgid:a"},
+		"8:orgid:b": {MRI: "8:orgid:b"},
+	}
+	curr := map[string]msteams.Participant{
+		"8:orgid:a": {MRI: "8:orgid:a"},
+		"8:orgid:c": {MRI: "8:orgid:c"},
+	}
+	joined, left := rosterDiff(prev, curr)
+	if len(joined) != 1 || joined[0].MRI != "8:orgid:c" {
+		t.Errorf("joined = %+v", joined)
+	}
+	if len(left) != 1 || left[0].MRI != "8:orgid:b" {
+		t.Errorf("left = %+v", left)
+	}
+}

@@ -407,10 +407,10 @@ func (t *TeamsClient) recordObserveFailure(threadID string) {
 
 // startMeetingObserver watches the roster of a live meeting the bridge is
 // not bridged into, posting who is in it to the meeting chat's room. The
-// observer joins the meeting's conversation with no media, so the user
-// appears in its participant list for as long as it runs; callers start it
-// only for topics on the observe_meeting_topics allowlist. One observer
-// per thread; a bridged call already shows its roster, so it wins.
+// observer subscribes to the meeting's roster only: it sends no media and no
+// call invitation, and adds no participant to the meeting. It runs for the
+// whole meeting and is started for every live meeting. One observer per
+// thread; a bridged call already shows its roster, so it wins.
 func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string, meeting msteams.MeetingRef) {
 	if !strings.HasSuffix(threadID, "@thread.v2") {
 		return
@@ -582,8 +582,9 @@ func (t *TeamsClient) postMeetingNotice(ctx context.Context, roomID id.RoomID, t
 	}
 }
 
-// observeRosterLoop reports the first few people in the meeting and posts
-// the roster it first sees as one list, then watches for changes.
+// observeRosterLoop watches the meeting's roster for its whole duration: it
+// posts the people already present when it starts, then a notice for every
+// person who joins or leaves, until the call ends.
 func (t *TeamsClient) observeRosterLoop(ctx context.Context, threadID string, roomID id.RoomID, call *msteams.Call, organizerID string) {
 	log := zerolog.Ctx(ctx).With().Str("thread", threadID).Logger()
 	if t.bridgedShown(roomID) {
