@@ -121,14 +121,18 @@ func (c *Client) presenceRequest(ctx context.Context, method, path string, body 
 		return err
 	}
 	defer resp.Body.Close()
+	responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	if resp.StatusCode >= 300 {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("%d %s", resp.StatusCode, data)
+		return fmt.Errorf("%d %s", resp.StatusCode, responseBody)
+	}
+	if len(responseBody) > 0 {
+		c.log.Debug().Int("status", resp.StatusCode).Str("path", method+" "+path).Bytes("body", responseBody).Msg("Presence subscription response")
 	}
 	return nil
 }
 
 func (c *Client) handlePresencePush(body []byte) {
+	c.log.Debug().Bytes("raw", body).Msg("Trouter: presence push")
 	for _, act := range []string{`"InAMeeting"`, `"InAConferenceCall"`, `"InACall"`, `"Presenting"`} {
 		if bytes.Contains(body, []byte(act)) {
 			c.log.Info().Bytes("raw", body).Msg("Trouter: presence push with in-call activity")
