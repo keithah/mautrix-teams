@@ -28,12 +28,14 @@ import (
 	"go.mau.fi/mautrix-teams/pkg/teamsid"
 )
 
-// Direct-chat partners only: meeting rosters run into the hundreds, and each
-// change is a homeserver write.
+// Direct-chat partners and live meeting attendees: meeting rosters run
+// into the hundreds, and each change is a homeserver write, so meeting
+// members are only subscribed while their meeting is live (which is when
+// their InAMeeting/InACall transitions can be timestamped).
 func (t *TeamsClient) subscribePresence(ctx context.Context, chats []msteams.Chat) {
 	var mris []string
 	for _, chat := range chats {
-		if chat.Type != msteams.ChatType1on1 {
+		if chat.Type != msteams.ChatType1on1 && !(chat.Type == msteams.ChatTypeMeeting && chat.LiveMeeting != nil) {
 			continue
 		}
 		for _, m := range chat.Members {
@@ -41,6 +43,9 @@ func (t *TeamsClient) subscribePresence(ctx context.Context, chats []msteams.Cha
 				mris = append(mris, m.MRI)
 			}
 		}
+	}
+	if len(mris) == 0 {
+		return
 	}
 	if err := t.Client.SubscribePresence(ctx, mris); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Int("count", len(mris)).Msg("Failed to subscribe to Teams presence")
