@@ -16,12 +16,18 @@ package connector
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/rs/zerolog"
 
 	"go.mau.fi/mautrix-teams/pkg/msteams"
+	"go.mau.fi/mautrix-teams/pkg/teamsid"
 )
 
 // meetingStarter is who started the meeting currently live in a thread, as
@@ -97,12 +103,14 @@ func (t *TeamsClient) dropStarter(threadID string) {
 func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Chat) {
 	for i := range chats {
 		live := chats[i].LiveMeeting
+		meeting := chats[i].Meeting
 		if live == nil {
-			if chats[i].Meeting != nil {
+			if meeting != nil {
 				// A meeting chat a sync no longer reports live has ended
-				// (or never started): its cached starter has nothing
-				// left to describe.
+				// (or never started): its observer and cached starter have
+				// nothing left to describe.
 				t.dropStarter(chats[i].ID)
+				t.stopMeetingObserver(chats[i].ID)
 			}
 			continue
 		}
@@ -116,7 +124,21 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 				Str("organizer", live.OrganizerID).Str("live_state_raw", live.RawState).
 				Msg("Live meeting state at sync")
 		}
-		t.startLiveStatePoller(ctx, chats[i].ID, live.RawState)
+		if meeting == nil && strings.HasSuffix(chats[i].ID, "@thread.v2") {
+			// The conversations list may omit the meeting property; read
+			// the full thread so every live meeting gets its roster watch.
+			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			chat, err := t.Client.GetChat(fetchCtx, chats[i].ID)
+			cancel()
+			if err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).Str("thread", chats[i].ID).Msg("Failed to read a live meeting's meeting info")
+			} else if chat != nil {
+				meeting = chat.Meeting
+			}
+		}
+		if meeting != nil {
+			t.startMeetingObserver(ctx, chats[i].ID, *meeting)
+		}
 	}
 }
 
@@ -280,6 +302,7 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 	}
 	ended := callMessageEnded(msg)
 	var live *msteams.LiveMeeting
+	var meeting *msteams.MeetingRef
 	if !ended && strings.HasSuffix(msg.ThreadID, "@thread.v2") {
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		chat, err := t.Client.GetChat(fetchCtx, msg.ThreadID)
@@ -288,6 +311,7 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 			zerolog.Ctx(ctx).Warn().Err(err).Str("thread", msg.ThreadID).Msg("Failed to read starter of a started call")
 		} else if chat != nil {
 			live = chat.LiveMeeting
+			meeting = chat.Meeting
 		}
 	}
 	cached, cachedOK := t.cachedStarter(msg.ThreadID)
@@ -310,9 +334,322 @@ func (t *TeamsClient) observeCallMessage(ctx context.Context, msg *msteams.Messa
 		Str("starter_name", name).Msg("Call message identity")
 	if ended {
 		t.dropStarter(msg.ThreadID)
-		t.stopLiveStatePoller(msg.ThreadID)
-	} else if live != nil {
-		t.startLiveStatePoller(ctx, msg.ThreadID, live.RawState)
+		t.stopMeetingObserver(msg.ThreadID)
+	} else if live != nil && meeting != nil {
+		t.startMeetingObserver(ctx, msg.ThreadID, *meeting)
 	}
 	return name
+}
+
+// rosterDiff lists who joined and left between two roster snapshots, by MRI.
+func rosterDiff(prev, curr map[string]msteams.Participant) (joined, left []msteams.Participant) {
+	for mri, p := range curr {
+		if _, ok := prev[mri]; !ok {
+			joined = append(joined, p)
+		}
+	}
+	for mri, p := range prev {
+		if _, ok := curr[mri]; !ok {
+			left = append(left, p)
+		}
+	}
+	return joined, left
+}
+
+type meetingObserver struct {
+	cancel context.CancelFunc
+	call   *msteams.Call
+}
+
+// observeRetryAfter backs off retried observer starts for a thread whose
+// last start failed, so a chat sync per pass does not hammer Teams.
+const observeRetryAfter = 10 * time.Minute
+
+func (t *TeamsClient) observesMeeting(threadID string) bool {
+	t.observersLock.Lock()
+	defer t.observersLock.Unlock()
+	_, ok := t.observers[threadID]
+	return ok
+}
+
+// bridgedShown reports whether a media-bridged call is already showing its
+// roster in the room. An advertised Element Call with no bridged media
+// (bridged == nil) shows no roster, so it does not block an observer.
+func (t *TeamsClient) bridgedShown(roomID id.RoomID) bool {
+	t.liveCallsLock.Lock()
+	defer t.liveCallsLock.Unlock()
+	live := t.liveCalls[roomID]
+	return live != nil && live.bridged != nil
+}
+
+func (t *TeamsClient) otherLoginObservesRoom(ctx context.Context, threadID string, roomID id.RoomID) bool {
+	for _, login := range t.UserLogin.User.GetUserLogins() {
+		other, ok := login.Client.(*TeamsClient)
+		if !ok || other == t || !other.observesMeeting(threadID) {
+			continue
+		}
+		portal, err := t.Main.br.GetExistingPortalByKey(ctx, teamsid.MakePortalKey(threadID, other.UserLogin.ID, other.splitPortals()))
+		if err == nil && portal != nil && portal.MXID == roomID {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *TeamsClient) recordObserveFailure(threadID string) {
+	t.observersLock.Lock()
+	defer t.observersLock.Unlock()
+	if t.observersFail == nil {
+		t.observersFail = map[string]time.Time{}
+	}
+	t.observersFail[threadID] = time.Now()
+}
+
+// startMeetingObserver watches the roster of a live meeting the bridge is
+// not bridged into, posting who is in it to the meeting chat's room. The
+// observer joins the meeting's conversation with no media, so the user
+// appears in its participant list for as long as it runs; callers start it
+// only for topics on the observe_meeting_topics allowlist. One observer
+// per thread; a bridged call already shows its roster, so it wins.
+func (t *TeamsClient) startMeetingObserver(ctx context.Context, threadID string, meeting msteams.MeetingRef) {
+	if !strings.HasSuffix(threadID, "@thread.v2") {
+		return
+	}
+	t.observersLock.Lock()
+	if t.observers == nil {
+		t.observers = map[string]*meetingObserver{}
+	}
+	t.loopsLock.Lock()
+	disconnected := t.disconnected
+	t.loopsLock.Unlock()
+	if disconnected {
+		t.observersLock.Unlock()
+		return
+	}
+	if _, ok := t.observers[threadID]; ok {
+		t.observersLock.Unlock()
+		return
+	}
+	if failedAt, ok := t.observersFail[threadID]; ok && time.Since(failedAt) < observeRetryAfter {
+		t.observersLock.Unlock()
+		return
+	}
+	t.observersLock.Unlock()
+	t.observersLock.Lock()
+	if t.observers == nil {
+		t.observers = map[string]*meetingObserver{}
+	}
+	if _, ok := t.observers[threadID]; ok {
+		t.observersLock.Unlock()
+		return
+	}
+	obsCtx, cancel := context.WithCancel(t.UserLogin.Log.WithContext(context.Background()))
+	obs := &meetingObserver{cancel: cancel}
+	t.observers[threadID] = obs
+	t.observersLock.Unlock()
+
+	portal, err := t.Main.br.GetExistingPortalByKey(ctx, teamsid.MakePortalKey(threadID, t.UserLogin.ID, t.splitPortals()))
+	if err != nil || portal == nil || portal.MXID == "" || t.bridgedShown(portal.MXID) {
+		t.stopMeetingObserverIf(threadID, obs)
+		return
+	}
+	t.loopsLock.Lock()
+	disconnected = t.disconnected
+	t.loopsLock.Unlock()
+	if disconnected || t.otherLoginObservesRoom(ctx, threadID, portal.MXID) {
+		t.stopMeetingObserverIf(threadID, obs)
+		return
+	}
+	roomID := portal.MXID
+	go func() {
+		// WithoutCancel: a stop racing the join must not strand a
+		// created conversation nobody can hang up; the cancelled check
+		// below hangs up a call that landed after the stop instead.
+		call, err := t.Client.ObserveMeeting(context.WithoutCancel(obsCtx), threadID, meeting, t.displayName())
+		if err != nil {
+			zerolog.Ctx(obsCtx).Warn().Err(err).Str("thread", threadID).Msg("Failed to observe a live meeting's roster")
+			t.recordObserveFailure(threadID)
+			t.stopMeetingObserverIf(threadID, obs)
+			return
+		}
+		t.observersLock.Lock()
+		obs.call = call
+		delete(t.observersFail, threadID)
+		t.observersLock.Unlock()
+		if obsCtx.Err() != nil {
+			// Stopped while the join was in flight: the slot is already
+			// gone, so hang up directly instead of via stopIf.
+			go func() {
+				_ = call.Hangup(context.Background())
+			}()
+			t.stopMeetingObserverIf(threadID, obs)
+			return
+		}
+		zerolog.Ctx(obsCtx).Info().Str("thread", threadID).Msg("Observing a live meeting's roster")
+		t.observeRosterLoop(obsCtx, threadID, roomID, call, meeting.OrganizerID)
+		t.stopMeetingObserverIf(threadID, obs)
+	}()
+}
+
+// stopMeetingObserverIf stops the observer only if it is still the one
+// registered for the thread, so a finishing goroutine cannot take down a
+// newer observer a later start put in its place.
+func (t *TeamsClient) stopMeetingObserverIf(threadID string, want *meetingObserver) {
+	t.observersLock.Lock()
+	obs, ok := t.observers[threadID]
+	var call *msteams.Call
+	if ok && obs == want {
+		delete(t.observers, threadID)
+		call = obs.call
+	} else {
+		ok = false
+	}
+	t.observersLock.Unlock()
+	if !ok {
+		return
+	}
+	obs.cancel()
+	if call != nil {
+		go func() {
+			_ = call.Hangup(context.Background())
+		}()
+	}
+}
+
+func (t *TeamsClient) stopAllMeetingObservers() {
+	type stopped struct {
+		cancel context.CancelFunc
+		call   *msteams.Call
+	}
+	t.observersLock.Lock()
+	var list []stopped
+	for _, obs := range t.observers {
+		list = append(list, stopped{cancel: obs.cancel, call: obs.call})
+	}
+	t.observers = nil
+	t.observersLock.Unlock()
+	for _, s := range list {
+		s.cancel()
+		if s.call != nil {
+			go func(call *msteams.Call) {
+				_ = call.Hangup(context.Background())
+			}(s.call)
+		}
+	}
+}
+
+func (t *TeamsClient) stopMeetingObserver(threadID string) {
+	t.observersLock.Lock()
+	obs, ok := t.observers[threadID]
+	var call *msteams.Call
+	if ok {
+		delete(t.observers, threadID)
+		call = obs.call
+	}
+	t.observersLock.Unlock()
+	if !ok {
+		return
+	}
+	obs.cancel()
+	if call != nil {
+		go func() {
+			_ = call.Hangup(context.Background())
+		}()
+	}
+}
+
+func (t *TeamsClient) observerName(p msteams.Participant) string {
+	if p.DisplayName != "" {
+		return p.DisplayName
+	}
+	return t.starterDisplayName(p.MRI)
+}
+
+// observerLabel names a participant, marking the meeting's organizer so a
+// notice never implies someone else is the organizer.
+func (t *TeamsClient) observerLabel(p msteams.Participant, organizerID string) string {
+	name := t.observerName(p)
+	if organizerID != "" && p.MRI == organizerID {
+		return name + " (organizer)"
+	}
+	return name
+}
+
+func (t *TeamsClient) postMeetingNotice(ctx context.Context, roomID id.RoomID, text string) {
+	content := &event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: text}}
+	if _, err := t.Main.br.Bot.SendMessage(context.WithoutCancel(ctx), roomID, event.EventMessage, content, nil); err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Stringer("room_id", roomID).Msg("Failed to post a meeting attendance notice")
+	}
+}
+
+// observeRosterLoop reports the first few people in the meeting and posts
+// the roster it first sees as one list, then watches for changes.
+func (t *TeamsClient) observeRosterLoop(ctx context.Context, threadID string, roomID id.RoomID, call *msteams.Call, organizerID string) {
+	log := zerolog.Ctx(ctx).With().Str("thread", threadID).Logger()
+	if t.bridgedShown(roomID) {
+		// A bridged call in this room already shows the roster.
+		return
+	}
+	eligible := func(p msteams.Participant) bool {
+		return p.MRI != t.UserMRI && !strings.HasPrefix(p.MRI, "28:")
+	}
+	snapshot := func() map[string]msteams.Participant {
+		out := map[string]msteams.Participant{}
+		// Lobby waiters have no call endpoint yet, but they have joined
+		// the meeting as far as anyone watching is concerned.
+		for _, p := range append(call.Roster(), call.Lobby()...) {
+			if eligible(p) {
+				out[p.MRI] = p
+			}
+		}
+		return out
+	}
+	prev := snapshot()
+	reported := map[string]bool{}
+	if len(prev) > 0 {
+		type named struct{ name, mri string }
+		pairs := make([]named, 0, len(prev))
+		for _, p := range prev {
+			pairs = append(pairs, named{t.observerLabel(p, organizerID), p.MRI})
+		}
+		slices.SortFunc(pairs, func(a, b named) int { return strings.Compare(a.name, b.name) })
+		names := make([]string, 0, len(pairs))
+		for _, pair := range pairs {
+			names = append(names, pair.name)
+		}
+		t.postMeetingNotice(ctx, roomID, "In this meeting so far: "+strings.Join(names, ", "))
+		for _, pair := range pairs {
+			reported[pair.mri] = true
+		}
+	}
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-call.Ended():
+			log.Info().Msg("Observed meeting call ended")
+			return
+		case <-call.RosterChanged():
+		case <-ticker.C:
+		}
+		if t.bridgedShown(roomID) {
+			return
+		}
+		curr := snapshot()
+		joined, left := rosterDiff(prev, curr)
+		slices.SortFunc(joined, func(a, b msteams.Participant) int { return strings.Compare(a.MRI, b.MRI) })
+		for _, p := range joined {
+			reported[p.MRI] = true
+			t.postMeetingNotice(ctx, roomID, fmt.Sprintf("%s joined the meeting", t.observerLabel(p, organizerID)))
+		}
+		for _, p := range left {
+			if reported[p.MRI] {
+				t.postMeetingNotice(ctx, roomID, fmt.Sprintf("%s left the meeting", t.observerLabel(p, organizerID)))
+			}
+			log.Info().Str("participant", p.MRI).Msg("Participant left the observed meeting")
+		}
+		prev = curr
+	}
 }

@@ -64,6 +64,12 @@ type TeamsClient struct {
 	// by meetingInitLock and cleared when the meeting ends.
 	meetingInitLock   sync.Mutex
 	meetingInitiators map[string]meetingStarter
+	// Roster observers of live meetings, by thread; guarded by observersLock.
+	// observersFail remembers when an observer last failed to start per
+	// thread, so chat syncs do not retry it on every pass.
+	observersLock sync.Mutex
+	observers     map[string]*meetingObserver
+	observersFail map[string]time.Time
 	// Passive live-state pollers, by thread; guarded by meetingInitLock.
 	meetingPolls map[string]context.CancelFunc
 	// The IDs of calls Teams is transcribing, whose transcripts go to their
@@ -271,10 +277,12 @@ func (t *TeamsClient) persistTokens(ctx context.Context) {
 }
 
 func (t *TeamsClient) Disconnect() {
-	t.leaveLiveCalls(t.UserLogin.Log.WithContext(context.Background()))
+	// Close observer admission before leaveLiveCalls drains them, so a sync
+	// racing Disconnect cannot register a new observer after cleanup.
 	t.loopsLock.Lock()
 	t.disconnected = true
 	t.loopsLock.Unlock()
+	t.leaveLiveCalls(t.UserLogin.Log.WithContext(context.Background()))
 	t.stopLoops()
 	if t.Client != nil {
 		_ = t.Client.Close()
