@@ -116,6 +116,7 @@ func (t *TeamsClient) cacheLiveMeetings(ctx context.Context, chats []msteams.Cha
 				Str("organizer", live.OrganizerID).Str("live_state_raw", live.RawState).
 				Msg("Live meeting state at sync")
 		}
+		t.startLiveStatePoller(ctx, chats[i].ID, live.RawState)
 	}
 }
 
@@ -153,6 +154,65 @@ func (t *TeamsClient) startLiveStatePoller(ctx context.Context, threadID string,
 		log := zerolog.Ctx(ctx).With().Str("thread", threadID).Logger()
 		log.Info().Msg("Polling live meeting state passively (GET only, no join)")
 		prev := initialRaw
+		prevInCall := map[string]bool{}
+		pollOnce := func() bool {
+			fetchCtx, fetchCancel := context.WithTimeout(pollCtx, 15*time.Second)
+			chat, err := t.Client.GetChat(fetchCtx, threadID)
+			fetchCancel()
+			if err != nil {
+				log.Debug().Err(err).Msg("Live meeting state poll failed")
+				return true
+			}
+			if chat == nil || chat.LiveMeeting == nil {
+				log.Info().Msg("Meeting no longer live while polling its state")
+				return false
+			}
+			raw := chat.LiveMeeting.RawState
+			if raw != prev {
+				log.Info().Str("prev_raw", prev).Str("raw", raw).Msg("Live meeting state changed while polling")
+				prev = raw
+			} else {
+				log.Debug().Str("raw", raw).Msg("Live meeting state polled, unchanged")
+			}
+			// Presence tells us who is in a call; the invitees are the
+			// meeting chat's members, so an InAMeeting activity during a
+			// live meeting is the join signal the join window shows.
+			var mris []string
+			for _, m := range chat.Members {
+				if m.MRI != t.UserMRI && strings.HasPrefix(m.MRI, "8:orgid:") {
+					mris = append(mris, m.MRI)
+				}
+			}
+			presCtx, presCancel := context.WithTimeout(pollCtx, 15*time.Second)
+			pres, err := t.Client.GetPresence(presCtx, mris)
+			presCancel()
+			if err != nil {
+				log.Debug().Err(err).Msg("Live meeting presence poll failed")
+				return true
+			}
+			inCall := map[string]bool{}
+			for mri, p := range pres {
+				switch p.Activity {
+				case "InAMeeting", "InAConferenceCall", "InACall", "Presenting":
+					inCall[mri] = true
+				}
+			}
+			for mri := range inCall {
+				if !prevInCall[mri] {
+					log.Info().Str("mri", mri).Str("name", t.displayNameFor(ctx, mri)).Msg("Presence says a meeting attendee is in a call")
+				}
+			}
+			for mri := range prevInCall {
+				if !inCall[mri] {
+					log.Info().Str("mri", mri).Str("name", t.displayNameFor(ctx, mri)).Msg("Presence says a meeting attendee left their call")
+				}
+			}
+			prevInCall = inCall
+			return true
+		}
+		if !pollOnce() {
+			return
+		}
 		ticker := time.NewTicker(livePollInterval)
 		defer ticker.Stop()
 		for {
@@ -162,23 +222,8 @@ func (t *TeamsClient) startLiveStatePoller(ctx context.Context, threadID string,
 				return
 			case <-ticker.C:
 			}
-			fetchCtx, fetchCancel := context.WithTimeout(pollCtx, 15*time.Second)
-			chat, err := t.Client.GetChat(fetchCtx, threadID)
-			fetchCancel()
-			if err != nil {
-				log.Debug().Err(err).Msg("Live meeting state poll failed")
-				continue
-			}
-			if chat == nil || chat.LiveMeeting == nil {
-				log.Info().Msg("Meeting no longer live while polling its state")
+			if !pollOnce() {
 				return
-			}
-			raw := chat.LiveMeeting.RawState
-			if raw != prev {
-				log.Info().Str("prev_raw", prev).Str("raw", raw).Msg("Live meeting state changed while polling")
-				prev = raw
-			} else {
-				log.Debug().Str("raw", raw).Msg("Live meeting state polled, unchanged")
 			}
 		}
 	}()
