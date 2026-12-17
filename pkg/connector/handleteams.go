@@ -462,11 +462,14 @@ func isCallMessageType(t string) bool {
 	return false
 }
 
-func formatCallNotice(msg *msteams.Message) (string, string) {
+func formatCallNotice(msg *msteams.Message, starter string) (string, string) {
 	if msg.CallLog != nil {
 		return formatCallLogNotice(msg.CallLog)
 	}
-	verb := "Call started"
+	verb := "Call started by " + starter
+	if starter == "" {
+		verb = "Call started"
+	}
 	switch msg.MessageType {
 	case "ThreadActivity/CallEnded":
 		verb = "Call ended"
@@ -474,14 +477,17 @@ func formatCallNotice(msg *msteams.Message) (string, string) {
 		verb = "Call recording finished"
 	case "Event/Call", "RichText/Media_Call":
 		// Event/Call is emitted for both start and end; the end payload carries <ended/>.
-		if strings.Contains(msg.Content, "<ended/>") || strings.Contains(msg.Content, "callEnded") {
+		if callMessageEnded(msg) {
 			verb = "Call ended"
 		}
+	}
+	if verb == "Call ended" && starter != "" {
+		verb += " (started by " + starter + ")"
 	}
 	join := callJoinURL(msg.Content)
 	if join != "" {
 		return fmt.Sprintf("📞 %s - join: %s", verb, join),
-			fmt.Sprintf(`📞 %s - <a href=%q>Join in Teams</a>`, verb, join)
+			fmt.Sprintf(`📞 %s - <a href=%q>Join in Teams</a>`, html.EscapeString(verb), join)
 	}
 	return "📞 " + verb, ""
 }
@@ -698,7 +704,7 @@ func (t *TeamsClient) convertIncomingMessage(
 	data *msteams.Message,
 ) (*bridgev2.ConvertedMessage, error) {
 	if isCallMessageType(data.MessageType) || data.CallLog != nil {
-		plain, htmlBody := formatCallNotice(data)
+		plain, htmlBody := formatCallNotice(data, t.observeCallMessage(ctx, data))
 		content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: plain}
 		if htmlBody != "" && htmlBody != plain {
 			content.Format = event.FormatHTML

@@ -70,6 +70,10 @@ type LiveMeeting struct {
 	TenantID        string
 	// The meeting ID of its short join link.
 	MeetingCode string
+	// RawState is the full liveState JSON as Teams sent it, for logging:
+	// the parsed fields above are a subset, and whether the raw blob
+	// carries join information is an open question being captured.
+	RawState string
 }
 
 type Team struct {

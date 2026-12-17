@@ -316,6 +316,27 @@ func (c *Client) JoinMeeting(ctx context.Context, threadID string, meeting Meeti
 	})
 }
 
+// ObserveMeeting subscribes to the meeting's roster without joining it or
+// sending any media. The conversation request asks for the roster and
+// callbacks only; no callInvitation is sent and no participant with media is
+// added, so the bridge can watch who joins and leaves for the meeting's whole
+// duration without appearing as a call participant.
+func (c *Client) ObserveMeeting(ctx context.Context, threadID string, meeting MeetingRef, displayName string) (*Call, error) {
+	call, _, err := c.startCall(ctx, threadID, func(call *Call) (string, error) {
+		call.from, call.meeting = call.participantFrom(displayName), &meeting
+		body := call.meetingBody(meeting, "")
+		// A roster-only subscription has no participant list to add to.
+		if participants, ok := body["participants"].(map[string]any); ok {
+			delete(participants, "to")
+		}
+		if _, err := call.createConversation(ctx, body); err != nil {
+			return "", err
+		}
+		return "", nil
+	})
+	return call, err
+}
+
 // MeetingCode names a meeting by the code and passcode of its invitation, or
 // by its join link, which carries both.
 type MeetingCode struct {
