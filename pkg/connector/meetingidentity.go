@@ -592,7 +592,9 @@ func (t *TeamsClient) observeRosterLoop(ctx context.Context, threadID string, ro
 		return
 	}
 	eligible := func(p msteams.Participant) bool {
-		return p.MRI != t.UserMRI && !strings.HasPrefix(p.MRI, "28:")
+		// Every person counts, the organizer and your own account included;
+		// only application/bot identities are left out.
+		return p.MRI != "" && !strings.HasPrefix(p.MRI, "28:")
 	}
 	snapshot := func() map[string]msteams.Participant {
 		out := map[string]msteams.Participant{}
